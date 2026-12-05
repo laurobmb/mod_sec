@@ -1,0 +1,115 @@
+name: Build, Test and Publish WAF Image
+
+on:
+  push:
+    branches:
+      - main
+      - modsec_alpine
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - modsec_alpine
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ${{ vars.REGISTRY || 'quay.io' }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'laurobmb/mod_sec' }}
+
+jobs:
+  test:
+    name: Build & Test WAF
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image for local testing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: modsec-waf:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start WAF container
+        run: |
+          docker run -d --name waf-ci -p 8080:8080 \
+            -e FRONTEND=localhost \
+            -e BACKEND=https://example.com \
+            modsec-waf:ci
+          sleep 3
+          docker ps
+          docker logs waf-ci
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run WAF functional tests
+        run: |
+          pip install -r test/requirements.txt
+          TARGET_URL=http://127.0.0.1:8080 pytest -v test/test_waf.py
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker logs waf-ci
+
+      - name: Stop WAF container
+        if: always()
+        run: docker rm -f waf-ci || true
+
+  publish:
+    name: Publish Multi-Arch Image
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Extract Docker metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

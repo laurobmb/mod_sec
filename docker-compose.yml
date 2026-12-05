@@ -1,19 +1,25 @@
-version: '3.4' 
 services:
   waf:
     container_name: waf
     build:
-        context: .
+      context: .
+      dockerfile: Dockerfile
     ports:
-        - "80:80"
-    restart: on-failure
+      - "${WAF_PORT:-8080}:8080"
+    environment:
+      FRONTEND: "${FRONTEND:-localhost}"
+      BACKEND: "${BACKEND:-http://example.com}"
+      RESOLVER: "${RESOLVER:-1.1.1.1 8.8.8.8 valid=30s ipv6=off}"
+      MODSEC_RULE_ENGINE: "${MODSEC_RULE_ENGINE:-On}"
+      MODSEC_AUDIT_ENGINE: "${MODSEC_AUDIT_ENGINE:-RelevantOnly}"
+      MODSEC_AUDIT_LOG: "${MODSEC_AUDIT_LOG:-/dev/stderr}"
+      MODSEC_AUDIT_LOG_FORMAT: "${MODSEC_AUDIT_LOG_FORMAT:-JSON}"
+      MODSEC_PARANOIA: "${MODSEC_PARANOIA:-1}"
+      MODSEC_DISABLED_RULES: "${MODSEC_DISABLED_RULES:-}"
+    restart: unless-stopped
     networks:
-        - modsec_network
-volumes:
-    esdata1:
-        driver: local
+      - modsec_network
 
 networks:
-    modsec_network:
-        driver: bridge
-
+  modsec_network:
+    driver: bridge

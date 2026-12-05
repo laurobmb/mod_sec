@@ -1,103 +1,140 @@
-ARG NGINX_VERSION=1.19.1
+ARG NGINX_VERSION=1.30.8
 
-FROM nginx:$NGINX_VERSION-alpine AS builder
+FROM nginx:${NGINX_VERSION}-alpine AS builder
 
-ARG MODSECURITY_VERSION=v3.0.4
-ARG MODSECURITY_CONNECTOR_VERSION=v1.0.1
-ARG CRS_VERSION=3.3.0
+ARG MODSECURITY_VERSION=v3.0.17
+ARG MODSECURITY_CONNECTOR_VERSION=v1.0.4
+ARG CRS_VERSION=4.31.0
 
-RUN apk --update --no-cache add \
-        gcc \
-        make \
-        libc-dev \
-        g++ \
-        openssl-dev \
-        linux-headers \
-        pcre-dev \
-        zlib-dev \
-        libtool \
-        automake \
+RUN apk add --no-cache \
         autoconf \
-        lmdb-dev \
-        libxml2-dev \
-        curl-dev \
+        automake \
         byacc \
+        curl-dev \
         flex \
-        yajl-dev \
+        g++ \
+        gcc \
         geoip-dev \
-        libstdc++ \
-        libmaxminddb-dev \
         git \
-        wget 
-
-RUN cd /opt \
-    && git clone --depth 1 -b $MODSECURITY_VERSION --single-branch https://github.com/SpiderLabs/ModSecurity \
-    && cd ModSecurity \
-    && git submodule update --init \
-    && ./build.sh \
-    && ./configure \
-    && make \
-    && make install 
-
-RUN cd /opt \
-    && git clone --depth 1 -b $MODSECURITY_CONNECTOR_VERSION --single-branch https://github.com/SpiderLabs/ModSecurity-nginx.git \
-    && wget -O - http://nginx.org/download/nginx-$NGINX_VERSION.tar.gz | tar zxfv - \
-    && mv /opt/nginx-$NGINX_VERSION /opt/nginx \
-    && cd /opt/nginx \
-    && sed -i 's/"Server: nginx" CRLF/"Server: sem_versao" CRLF/g' src/http/ngx_http_header_filter_module.c \
-    && sed -i 's/"Server: " NGINX_VER CRLF/"Server: sem_versao" CRLF/g' src/http/ngx_http_header_filter_module.c \
-    && ./configure --with-compat --add-dynamic-module=/opt/ModSecurity-nginx \
-    && make modules 
-
-RUN cd /opt \
-    && wget -O - https://github.com/coreruleset/coreruleset/archive/v$CRS_VERSION.tar.gz | tar zxfv - \
-    && ls -la /opt \
-    && mv /opt/coreruleset-$CRS_VERSION /opt/coreruleset
-
-FROM nginx:$NGINX_VERSION-alpine
-
-COPY --from=0 /opt/nginx/objs/ngx_http_modsecurity_module.so /usr/lib/nginx/modules
-COPY --from=0 /opt/ModSecurity/modsecurity.conf-recommended /etc/nginx/modsecurity/modsecurity.conf
-COPY --from=0 /opt/coreruleset/crs-setup.conf.example /etc/nginx/modsecurity/crs-setup.conf
-COPY --from=0 /opt/coreruleset/rules/ /etc/nginx/modsecurity/rules/
-COPY --from=0 /usr/local/modsecurity/ /usr/local/modsecurity/
-
-#https://github.com/SpiderLabs/ModSecurity/issues/1941
-COPY --from=0 /opt/ModSecurity/unicode.mapping /etc/nginx/modsecurity/unicode.mapping
-
-RUN apk --update --no-cache add \
-        yajl \
+        libc-dev \
+        libmaxminddb-dev \
         libstdc++ \
+        libtool \
+        libxml2-dev \
+        linux-headers \
+        lmdb-dev \
+        make \
+        openssl-dev \
+        pcre2-dev \
+        wget \
+        yajl-dev \
+        zlib-dev
+
+# Build libmodsecurity v3
+RUN cd /opt \
+    && git clone --depth 1 -b "${MODSECURITY_VERSION}" --single-branch https://github.com/owasp-modsecurity/ModSecurity.git \
+    && cd ModSecurity \
+    && git submodule update --init --recursive --depth 1 \
+    && ./build.sh \
+    && ./configure --with-pcre2 --with-lmdb --with-yajl --with-libxml --with-maxmind \
+    && make -j"$(nproc)" \
+    && make install
+
+# Build ModSecurity-nginx dynamic module
+RUN cd /opt \
+    && git clone --depth 1 -b "${MODSECURITY_CONNECTOR_VERSION}" --single-branch https://github.com/owasp-modsecurity/ModSecurity-nginx.git \
+    && wget -qO- "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" | tar zxf - \
+    && mv "/opt/nginx-${NGINX_VERSION}" /opt/nginx \
+    && cd /opt/nginx \
+    && ./configure --with-compat --add-dynamic-module=/opt/ModSecurity-nginx \
+    && make -j"$(nproc)" modules
+
+# Download OWASP Core Rule Set (CRS) v4
+RUN cd /opt \
+    && wget -qO- "https://github.com/coreruleset/coreruleset/archive/refs/tags/v${CRS_VERSION}.tar.gz" | tar zxf - \
+    && mv "/opt/coreruleset-${CRS_VERSION}" /opt/coreruleset
+
+# -----------------------------------------------------------------------------
+# Runtime Stage (Non-root)
+# -----------------------------------------------------------------------------
+FROM nginx:${NGINX_VERSION}-alpine
+
+LABEL org.opencontainers.image.title="Nginx ModSecurity WAF" \
+      org.opencontainers.image.description="Non-root Nginx reverse proxy with OWASP ModSecurity v3 and OWASP CRS v4" \
+      org.opencontainers.image.source="https://github.com/laurobmb/mod_sec"
+
+# Copy compiled module, libmodsecurity, and OWASP CRS
+COPY --from=builder /opt/nginx/objs/ngx_http_modsecurity_module.so /usr/lib/nginx/modules/
+COPY --from=builder /usr/local/modsecurity/ /usr/local/modsecurity/
+COPY --from=builder /opt/ModSecurity/modsecurity.conf-recommended /etc/nginx/modsecurity/modsecurity.conf
+COPY --from=builder /opt/ModSecurity/unicode.mapping /etc/nginx/modsecurity/unicode.mapping
+COPY --from=builder /opt/coreruleset/crs-setup.conf.example /etc/nginx/modsecurity/crs-setup.conf
+COPY --from=builder /opt/coreruleset/rules/ /etc/nginx/modsecurity/rules/
+COPY --from=builder /opt/coreruleset/plugins/ /etc/nginx/modsecurity/plugins/
+
+# Install runtime dependencies for libmodsecurity
+RUN apk add --no-cache \
+        curl \
+        geoip \
+        libcurl \
         libmaxminddb \
-    && rm -rf /var/lib/apt/lists/* \
+        libstdc++ \
+        libxml2 \
+        lmdb \
+        pcre2 \
+        yajl \
     && chmod 755 /usr/lib/nginx/modules/ngx_http_modsecurity_module.so \
-    && chmod -R 644 \
-        /etc/nginx/modsecurity/crs-setup.conf \
-        /etc/nginx/modsecurity/rules/* \
-    && chmod 755 \
-        /etc/nginx/modsecurity/ \
-        /etc/nginx/modsecurity/rules \
-    && mv /etc/nginx/modsecurity/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example  /etc/nginx/modsecurity/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf \
-    && mv /etc/nginx/modsecurity/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example  /etc/nginx/modsecurity/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf \
-    && sed -i '1iload_module \/usr\/lib\/nginx\/modules\/ngx_http_modsecurity_module.so;'   /etc/nginx/nginx.conf \
-    && sed -i 's/SecRuleEngine DetectionOnly/SecRuleEngine On/'     /etc/nginx/modsecurity/modsecurity.conf \
-    && sed -i 's/SecAuditEngine RelevantOnly/SecAuditEngine Off/'   /etc/nginx/modsecurity/modsecurity.conf \
-    && echo 'include "/etc/nginx/modsecurity/modsecurity.conf"' >>  /etc/nginx/modsecurity/main.conf \
-    && echo 'include "/etc/nginx/modsecurity/crs-setup.conf"' >>    /etc/nginx/modsecurity/main.conf \
-    && echo 'include "/etc/nginx/modsecurity/rules/*.conf"' >>      /etc/nginx/modsecurity/main.conf   
+    && chmod 755 /etc/nginx/modsecurity /etc/nginx/modsecurity/rules /etc/nginx/modsecurity/plugins \
+    && chmod 644 /etc/nginx/modsecurity/modsecurity.conf /etc/nginx/modsecurity/crs-setup.conf /etc/nginx/modsecurity/rules/* \
+    && mv /etc/nginx/modsecurity/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example \
+          /etc/nginx/modsecurity/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf \
+    && mv /etc/nginx/modsecurity/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example \
+          /etc/nginx/modsecurity/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf \
+    && sed -i 's/SecRuleEngine DetectionOnly/SecRuleEngine On/' /etc/nginx/modsecurity/modsecurity.conf \
+    && sed -i 's|^SecAuditLog .*|SecAuditLog /dev/stderr|' /etc/nginx/modsecurity/modsecurity.conf \
+    && printf '\nSecAuditLogFormat JSON\n' >> /etc/nginx/modsecurity/modsecurity.conf \
+    && printf '%s\n' \
+        'Include "/etc/nginx/modsecurity/modsecurity.conf"' \
+        'Include "/etc/nginx/modsecurity/crs-setup.conf"' \
+        'Include "/etc/nginx/modsecurity/plugins/*-config.conf"' \
+        'Include "/etc/nginx/modsecurity/plugins/*-before.conf"' \
+        'Include "/etc/nginx/modsecurity/rules/*.conf"' \
+        'Include "/etc/nginx/modsecurity/plugins/*-after.conf"' \
+        > /etc/nginx/modsecurity/main.conf \
+    && rm -f /etc/nginx/conf.d/default.conf
 
+# Copy Nginx & custom WAF configuration
 COPY ./conf/nginx.conf /etc/nginx/nginx.conf
-COPY ./scripts/ /
-COPY ./rules/ /etc/nginx/modsecurity/rules/
+COPY ./conf/templates/default.conf.template /etc/nginx/templates/default.conf.template
 COPY ./conf/blacklist.txt /etc/nginx/blacklist.txt
-COPY ./conf/proxy_novo.conf /etc/nginx/conf.d/default.conf
+COPY ./rules/ /etc/nginx/modsecurity/rules/
+COPY ./scripts/90-modsecurity-custom.sh /docker-entrypoint.d/90-modsecurity-custom.sh
 
-RUN mkdir -p /usr/share/nginx/html/_v/healthcheck \
-    && apk --update --no-cache add \
-            bash \
-            python3 \
-    && ln -sf python3 /usr/bin/python \
-    && chmod +x /bootstrap.sh \
-    && /bootstrap.sh
+# Prepare non-root permissions for nginx user (UID 101)
+RUN chmod +x /docker-entrypoint.d/90-modsecurity-custom.sh \
+    && mkdir -p /var/cache/nginx /var/log/nginx /tmp/nginx \
+    && chown -R nginx:nginx \
+        /etc/nginx/conf.d \
+        /etc/nginx/modsecurity \
+        /var/cache/nginx \
+        /var/log/nginx \
+        /tmp/nginx
 
+# Default environment variables
+ENV FRONTEND="_" \
+    BACKEND="http://example.com" \
+    RESOLVER="1.1.1.1 8.8.8.8 valid=30s ipv6=off" \
+    MODSEC_RULE_ENGINE="On" \
+    MODSEC_AUDIT_ENGINE="RelevantOnly" \
+    MODSEC_AUDIT_LOG="/dev/stderr" \
+    MODSEC_AUDIT_LOG_FORMAT="JSON" \
+    MODSEC_PARANOIA="1" \
+    MODSEC_DISABLED_RULES="" \
+    NGINX_ENVSUBST_FILTER="^(FRONTEND|BACKEND|RESOLVER)$"
 
+USER nginx
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/_v/healthcheck || exit 1

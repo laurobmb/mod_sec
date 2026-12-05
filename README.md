@@ -1,96 +1,88 @@
-# PROXY PASS Nginx with mod_security 
+# Nginx Reverse Proxy with OWASP ModSecurity v3 & CRS v4
 
-[![Docker Repository on Quay](https://quay.io/repository/laurobmb/mod_sec/status "Docker Repository on Quay")](https://quay.io/repository/laurobmb/mod_sec) ![Docker Cloud Build Status](https://img.shields.io/docker/cloud/build/laurobmb/wafmodsec)
+[![Docker Repository on Quay](https://quay.io/repository/laurobmb/mod_sec/status "Docker Repository on Quay")](https://quay.io/repository/laurobmb/mod_sec)
 
-This project has the purpose to provide an application level security using an open-source web application firewall [mod-security](https://www.modsecurity.org/), this security application is in the market for many years and keeps updating its rule lists and repositories. Also in this project we added rules that cover the items from [OWASP top 10](https://owasp.org/www-project-modsecurity-core-rule-set/), with this we try to reduce as much as possible the attack surface to the application.
+Open-source Web Application Firewall (WAF) reverse proxy built on **Nginx**, **OWASP ModSecurity v3**, and the **OWASP Core Rule Set (CRS) v4** running on Alpine Linux.
 
-Exist two work modes in PROXY, FORWARD PROXY and REVERSE PROXY. The mode reverse proxy need two variables to good work, FRONTEND and BACKEND, the mode forward proxy do not need this variables, if case fill this variables on mode forward proxy will be ignored.  
+## Stack
 
-![](photos/a.png)
+| Component | Version |
+| --- | --- |
+| Nginx | `1.30.8-alpine` |
+| OWASP ModSecurity | `v3.0.17` |
+| ModSecurity-nginx Connector | `v1.0.4` |
+| OWASP Core Rule Set (CRS) | `v4.31.0` |
 
-### Usage 
+## Quick Start
 
-	podman pull quay.io/laurobmb/mod_sec:latest
-    podman pull laurobmb/wafmodsec:latest
+### Build & Run with Docker / Podman
 
-### Start POD
+```bash
+docker build -t modsec-waf:latest .
 
-#### ENV definitions 
-	
-	MODE = { 1 or 2 } 
-		1 = Proxy reverse mode
-		2 = Proxy forward mode
-	FRONTEND = dns that should receive the connections, the NGINX virtual host 
-	BACKEND = destination webapp
-
-#### POD command example
-
-	podman run -it -p80:80 -p443:443 --rm --name=waf -e MODE=1 -e FRONTEND=app5.w0rm30.seg.br -e BACKEND="www2.recife.pe.gov.br" quay.io/laurobmb/mod_sec
-
-	podman run -it -p80:80 -p443:443 --rm --name=waf -e MODE=2 quay.io/laurobmb/mod_sec
-
-#### Start VM
-
-#### Deploy Ansible host 
-
-> ansible-playbook -e frontend=app5.w0rm30.seg.br -e backend=www2.recife.pe.gov.br ansible_modsecurity_install.yml
-
-#### Remove Custom Rules
-
-In this [script](files/scripts/remove_files_rules.sh), I am removing some things that for my scenario are useless, if you want to enjoy this project, check this [file](files/scripts/remove_files_rules.sh) before deploying to production
-
-Also in this topic, this [script](files/scripts/remove_rules_id.py) is disabling rules with the configuration active, so any rule you want to disable, just put it in the array and restart the application
-
-#### BlackList IP
-
-This is possible to put a list of IP addresses to block in the WAF, this practice is not normal because it affects directly the WAF performance, I use it for temporary emergencies.
-blacklist.txt](files/conf/blacklist.txt)
-
-There is dynamic reputation list embedded in [CRS](https://github.com/coreruleset/coreruleset/blob/v3.4/dev/rules/REQUEST-910-IP-REPUTATION.conf) I believe it is much more effective in common situations
-
-#### Security HEADERS 
-
-The default proxy pass [template](files/conf.d/virtualHost.template) is enabling security headers for this project
-
-	add_header Content-Security-Policy "default-src 'self';";
-	add_header Strict-Transport-Security 'max-age=31536000; includeSubDomains; preload';
-	add_header X-XSS-Protection "1; mode=block";
-	add_header X-Frame-Options "SAMEORIGIN";
-	add_header X-Content-Type-Options nosniff;
-	add_header Referrer-Policy "strict-origin";
-	add_header Permissions-Policy "geolocation=();midi=();notifications=();push=();sync-xhr=();microphone=();camera=();magnetometer=();gyroscope=();speaker=(self);vibrate=();fullscreen=(self);payment=();";
-
-##### Security client
-
-Still in [template](files/conf.d/virtualHost.template), I am deactivating the use of client as WGET to minimize automatic searches on the page.
-
-	if ($http_user_agent ~* LWP::Simple|BBBike|wget) {
-		return 403;
-	}
-
-	add_header Allow "GET, POST, HEAD" always;
-	if ( $request_method !~ ^(GET|POST|HEAD)$ ) {
-		return 405;
-	}
-
-
-#### Test
-
-    http://app5.w0rm30.seg.br/?exec=/bin/bash
-    http://app5.w0rm30.seg.br/?q="><script>alert(1)</script>"
-    http://app5.w0rm30.seg.br/?id=3 or 'a'='a'
-   
-
-#### Log verify
-
-> [root@4d16582f7e36 /]# cat /var/log/nginx/modsec_audit.log 
-
-```
-ModSecurity: Warning. Matched "Operator `Rx' with parameter `(?i:(?:<\w[\s\S]*[\s\/]|['\"](?:[\s\S]*[\s\/])?)(?:on(?:d(?:e(?:vice(?:(?:orienta|mo)tion|proximity|found|light)|livery(?:success|error)|activate)|r(?:ag(?:e(?:n(?:ter|d)|xit)|(?:gestur|leav)e|start|d (3146 characters omitted)' against variable `ARGS:q' (Value: `"><script>alert(1)</script>"' ) [file "/usr/local/nginx/conf/owasp-crs/rules/REQUEST-941-APPLICATION-ATTACK-XSS.conf"] [line "205"] [id "941160"] [rev ""] [msg "NoScript XSS InjectionChecker: HTML Injection"] [data "Matched Data: <script found within ARGS:q: "><script>alert(1)</script>""] [severity "2"] [ver "OWASP_CRS/3.2.0"] [maturity "0"] [accuracy "0"] [tag "application-multi"] [tag "language-multi"] [tag "platform-multi"] [tag "attack-xss"] [tag "paranoia-level/1"] [tag "OWASP_CRS"] [tag "OWASP_CRS/WEB_ATTACK/XSS"] [tag "WASCTC/WASC-8"] [tag "WASCTC/WASC-22"] [tag "OWASP_TOP_10/A3"] [tag "OWASP_AppSensor/IE1"] [tag "CAPEC-242"] [hostname "10.88.0.31"] [uri "/"] [unique_id "1601988438"] [ref "o2,7v8,28t:utf8toUnicode,t:urlDecodeUni,t:htmlEntityDecode,t:jsDecode,t:cssDecode,t:removeNulls"]
+docker run --rm -p 8080:8080 \
+  -e FRONTEND="localhost" \
+  -e BACKEND="https://example.com" \
+  --name waf \
+  modsec-waf:latest
 ```
 
-### Sources
+### Docker Compose
 
-* https://owasp.org/www-project-modsecurity-core-rule-set/
-* https://www.modsecurity.org/
-* https://www.nginx.com/blog/compiling-and-installing-modsecurity-for-open-source-nginx/
+```bash
+BACKEND="https://example.com" docker compose up --build
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FRONTEND` | `_` | Nginx `server_name` virtual host |
+| `BACKEND` | `http://example.com` | Upstream backend URL (`http://` or `https://`) |
+| `RESOLVER` | `1.1.1.1 8.8.8.8 valid=30s ipv6=off` | DNS resolver for dynamic upstream resolution |
+| `MODSEC_RULE_ENGINE` | `On` | ModSecurity engine mode: `On`, `DetectionOnly`, or `Off` |
+| `MODSEC_AUDIT_ENGINE` | `RelevantOnly` | Audit logging mode: `On`, `RelevantOnly`, or `Off` |
+| `MODSEC_PARANOIA` | `1` | OWASP CRS blocking paranoia level (`1` to `4`) |
+| `MODSEC_DISABLED_RULES` | `""` | Comma-separated list of CRS rule IDs to disable (e.g. `920350,941160`) |
+
+## Custom Rules & IP Blacklist
+
+- **IP Blacklist**: Add IPs or CIDRs (one per line) to [conf/blacklist.txt](conf/blacklist.txt). Enforced by [rules/REMOTE_ADDR-1000-BLACKLIST.conf](rules/REMOTE_ADDR-1000-BLACKLIST.conf).
+- **Before-CRS Exclusions**: Add custom exclusion rules to [rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf](rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf).
+- **Disable Rules by ID**: Pass `MODSEC_DISABLED_RULES="920350,941160"` at runtime — no image rebuild required.
+
+## Healthcheck
+
+```bash
+curl http://localhost:8080/_v/healthcheck
+# up!
+```
+
+## Testing Attack Blocking
+
+```bash
+# RCE (403 Forbidden)
+curl -i "http://localhost:8080/?exec=/bin/bash"
+
+# XSS (403 Forbidden)
+curl -i 'http://localhost:8080/?q="><script>alert(1)</script>"'
+
+# SQLi (403 Forbidden)
+curl -i "http://localhost:8080/?id=3%20or%20'a'='a'"
+```
+
+See [test/README.md](test/README.md) for automated `pytest` and `locust` suites.
+
+## Kubernetes
+
+Update `FRONTEND`, `BACKEND`, and `image` in [kubernetes.yml](kubernetes.yml), then apply:
+
+```bash
+kubectl apply -f kubernetes.yml
+```
+
+## References
+
+- [OWASP Core Rule Set (CRS)](https://coreruleset.org/)
+- [OWASP ModSecurity](https://github.com/owasp-modsecurity/ModSecurity)
+- [ModSecurity-nginx Connector](https://github.com/owasp-modsecurity/ModSecurity-nginx)
